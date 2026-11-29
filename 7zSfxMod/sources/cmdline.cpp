@@ -61,6 +61,7 @@ LPCWSTR ParseConfigOverride( LPCWSTR lpwszCommandLine )
 #ifdef _SFX_USE_EXTRACT_MASK
 		CFG_EXTRACTMASK_INCLUDE,
 		CFG_EXTRACTMASK_EXCLUDE,
+		CFG_EXTRACTONLY,
 #endif // _SFX_USE_EXTRACT_MASK
 		// MultiTool additions: allow override from the command line
 		CFG_LOGFILE,
@@ -69,8 +70,49 @@ LPCWSTR ParseConfigOverride( LPCWSTR lpwszCommandLine )
 		CFG_LANGUAGE,
 #endif // _SFX_USE_LANG
 		CFG_PAYLOADCRC,
+		CFG_PAYLOADSHA256,
+		CFG_TEMPPREFIX,
+		CFG_CHECKEXITCODE,
+		CFG_RUNAFTER,
+		CFG_WAITWINDOW,
 		NULL
 	};
+
+	// ExtractOnly is a path: read it raw, without backslash escape processing
+	{
+		int nName = lstrlen( CFG_EXTRACTONLY );
+		if( MyStrincmp( lpwszCommandLine, CFG_EXTRACTONLY, nName ) == 0 && lpwszCommandLine[nName] == L'=' )
+		{
+			LPCWSTR p = lpwszCommandLine + nName + 1;
+			CSfxStringU value;
+			if( *p == L'"' )
+			{
+				p++;
+				while( *p != L'\0' && *p != L'"' )
+					value += *p++;
+				if( *p == L'"' )
+					p++;
+			}
+			else
+			{
+				while( *p > L' ' )
+					value += *p++;
+			}
+			// accept both "task\name" and "task\\name"
+			CSfxStringU norm;
+			for( int i = 0; i < value.Len(); i++ )
+			{
+				if( value[i] == L'\\' && i + 1 < value.Len() && value[i+1] == L'\\' )
+					i++;
+				norm += value[i];
+			}
+			CTextConfigPair pair;
+			pair.ID = CFG_EXTRACTONLY;
+			pair.String = norm;
+			gConfig.Add( pair );
+			return p;
+		}
+	}
 
 	LPCWSTR * pParams = ConfigParams;
 	while( *pParams != NULL )
@@ -150,6 +192,31 @@ LPCWSTR ParseCommandLineParameters()
 			break;
 		}
 
+		// '-ExtractOnlyList' / '-ExtractOnlyList="file"' - list the container folders
+		if( MyStrincmp( str + 1, L"ExtractOnlyList", 15 ) == 0 &&
+				(str[16] == L'=' || ((unsigned)str[16]) <= L' ') )
+		{
+			fExtractOnlyList = true;
+			LPCWSTR p = str + 16;
+			if( *p == L'=' )
+			{
+				p++;
+				if( *p == L'"' )
+				{
+					p++;
+					while( *p != L'\0' && *p != L'"' )
+						strExtractOnlyListFile += *p++;
+					if( *p == L'"' ) p++;
+				}
+				else
+				{
+					while( *p > L' ' )
+						strExtractOnlyListFile += *p++;
+				}
+			}
+			str = p - 1;
+			continue;
+		}
 		// 'ai', 'aiX, 'aiXXX'
 		if( IsCommandLineSwitch( str, L"ai" ) != FALSE )
 		{

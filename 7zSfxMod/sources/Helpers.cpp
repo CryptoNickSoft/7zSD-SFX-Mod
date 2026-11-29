@@ -179,22 +179,25 @@ CSfxStringU CreateTempName( LPCWSTR lpwszFormat )
 	DWORD dwPid = ::GetCurrentProcessId();
 	DWORD dwSeq = ++s_seq & 0xFFFF;
 
-	WCHAR pre[40];
+	WCHAR pre[96];
 	int k = 0;
+	// TempPrefix= : optional user prefix, already sanitized in SetConfigVariables
+	for( int i = 0; i < (int)strTempPrefix.Len() && k < 40; i++ )
+		pre[k++] = strTempPrefix[i];
 	DWORD v = dwPid; WCHAR rev[12]; int n = 0;
 	do { DWORD d = v % 36; rev[n++] = (WCHAR)((d < 10) ? (L'0' + d) : (L'a' + d - 10)); v /= 36; } while( v );
-	while( n > 0 ) pre[k++] = rev[--n];
+	while( n > 0 && k < 90 ) pre[k++] = rev[--n];
 	pre[k++] = L'.';
 	v = dwSeq; n = 0;
 	do { DWORD d = v % 36; rev[n++] = (WCHAR)((d < 10) ? (L'0' + d) : (L'a' + d - 10)); v /= 36; } while( v );
-	while( n > 0 ) pre[k++] = rev[--n];
+	while( n > 0 && k < 90 ) pre[k++] = rev[--n];
 	pre[k] = 0;
 
 	// Build "<base><sep><pid>.<seq>[.suffix]" via wsprintf and assign it with
 	// operator= (reliable for CSfxStringU). The base from SfxGetValidTempPath
 	// already ends with a backslash.
-	WCHAR full[MAX_PATH + 64];
-	WCHAR tail[60];
+	WCHAR full[MAX_PATH + 96];
+	WCHAR tail[96];
 	int baseEnd = path.Len();
 	int hasSep = ( baseEnd > 0 && (path[baseEnd-1] == L'\\' || path[baseEnd-1] == L'/') );
 	if( lpwszFormat[0] == 0 )
@@ -927,7 +930,7 @@ void SfxOverwriteFileBeforeDelete( LPCWSTR lpwszPathName )
 	::CloseHandle( h );
 }
 
-// Shortcut=<пїЅпїЅпїЅ>,<пїЅпїЅпїЅпїЅпїЅпїЅпїЅ>,<пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ>,<пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ>,<пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ>,<пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ>
+// Shortcut=<тип>,<путь к файлу>,<ключи запуска>,<папка ярлыка>,<описание>,<имя>,<рабочая папка>,<иконка>,<индекс>
 LPCTSTR FetchShortcutSubstring( LPCWSTR src, CSfxStringU& result )
 {
 	result.Empty();
@@ -1181,6 +1184,84 @@ void CreateDummyWindow()
 		::DispatchMessage( &msg );
 		::KillTimer( hwnd, 1 );
 		hwndDummyWnd = hwnd;
+	}
+}
+
+// WaitWindow= : small borderless window with a text, shown while external
+// programs run. It has no buttons; SfxExecute pumps messages so it stays painted.
+BOOL fSfxWaitWindowActive = FALSE;
+static HWND s_hwndSfxWaitWnd = NULL;
+
+static LRESULT CALLBACK SfxWaitWndProc( HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam )
+{
+	switch( uMsg )
+	{
+	case WM_ERASEBKGND:
+		{
+			RECT rc;
+			::GetClientRect( hwnd, &rc );
+			::FillRect( (HDC)wParam, &rc, (HBRUSH)(COLOR_BTNFACE + 1) );
+		}
+		return 1;
+	case WM_CLOSE:
+		return 0;
+	}
+	return ::DefWindowProc( hwnd, uMsg, wParam, lParam );
+}
+
+void SfxWaitWindowShow( LPCWSTR lpwszText )
+{
+	if( s_hwndSfxWaitWnd != NULL || lpwszText == NULL || lpwszText[0] == L'\0' )
+		return;
+
+	HINSTANCE hInst = ::GetModuleHandle( NULL );
+	WNDCLASSW wc;
+	memset( &wc, 0, sizeof( wc ) );
+	wc.lpfnWndProc = SfxWaitWndProc;
+	wc.hInstance = hInst;
+	wc.hCursor = ::LoadCursor( NULL, IDC_WAIT );
+	wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+	wc.lpszClassName = L"SfxWaitWindow";
+	::RegisterClassW( &wc );
+
+	HDC hdc = ::GetDC( NULL );
+	HGDIOBJ hOld = ::SelectObject( hdc, ::GetStockObject( DEFAULT_GUI_FONT ) );
+	SIZE sz;
+	sz.cx = 240; sz.cy = 16;
+	::GetTextExtentPoint32W( hdc, lpwszText, lstrlenW( lpwszText ), &sz );
+	::SelectObject( hdc, hOld );
+	::ReleaseDC( NULL, hdc );
+
+	int cx = sz.cx + 48;
+	int cy = sz.cy + 32;
+	if( cx < 220 ) cx = 220;
+	if( cy < 70 ) cy = 70;
+
+	RECT rcWork;
+	::SystemParametersInfo( SPI_GETWORKAREA, 0, &rcWork, 0 );
+	int x = rcWork.left + ((rcWork.right - rcWork.left) - cx) / 2;
+	int y = rcWork.top + ((rcWork.bottom - rcWork.top) - cy) / 2;
+
+	s_hwndSfxWaitWnd = ::CreateWindowExW( WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"SfxWaitWindow",
+			lpwszTitle, WS_POPUP | WS_BORDER, x, y, cx, cy, NULL, NULL, hInst, NULL );
+	if( s_hwndSfxWaitWnd == NULL )
+		return;
+
+	::CreateWindowExW( 0, L"STATIC", lpwszText, WS_CHILD | WS_VISIBLE | SS_CENTER | SS_CENTERIMAGE,
+			12, 12, cx - 24, cy - 24, s_hwndSfxWaitWnd, NULL, hInst, NULL );
+
+	::ShowWindow( s_hwndSfxWaitWnd, SW_SHOWNOACTIVATE );
+	::UpdateWindow( s_hwndSfxWaitWnd );
+	fSfxWaitWindowActive = TRUE;
+}
+
+void SfxWaitWindowHide()
+{
+	fSfxWaitWindowActive = FALSE;
+	if( s_hwndSfxWaitWnd != NULL )
+	{
+		::DestroyWindow( s_hwndSfxWaitWnd );
+		s_hwndSfxWaitWnd = NULL;
 	}
 }
 

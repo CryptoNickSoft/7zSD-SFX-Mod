@@ -104,11 +104,20 @@ extern bool		fUseBackward;
 #endif // _SFX_USE_PREFIX_PLATFORM
 extern CSfxStringU	strModulePathName;
 extern CSfxStringU	extractPath;
+extern CSfxStringU	strExtractOnlyPrefix;
+extern bool			fExtractOnlyList;
+extern CSfxStringU	strExtractOnlyListFile;
+bool SfxPathUnderExtractOnly( LPCWSTR lpwszPath );
 extern CSfxStringU	strSfxFolder;
 extern CSfxStringU	strLogFile;			// LogFile= config value (optional install log)
 extern int			nRetryAttempts;		// RetryAttempts= config value (extract retries)
 extern unsigned long ulPayloadCRC;		// PayloadCRC= config value (expected CRC32 of 7z block, 0 = disabled)
 extern int nCleanMode;					// CleanMode= config value (bitmask: 1 self-del silent, 2 temp deep-clean, 4 overwrite before delete, 8 no artifacts)
+extern CSfxStringU	strTempPrefix;		// TempPrefix= config value (optional prefix for %TEMP% entries)
+extern int			nCheckExitCode;	// CheckExitCode= config value (1 = nonzero RunProgram exit is an error)
+extern int			nExecError;		// set when an external program failed during this run
+extern unsigned char ucPayloadSHA256[32];	// PayloadSHA256= expected digest of the 7z block
+extern int			nPayloadSHA256Set;	// 1 when PayloadSHA256= is configured
 extern int			OverwriteMode, OverwriteFlags;
 
 // ExtractDlg
@@ -192,7 +201,7 @@ void	ReplaceHexChars( CSfxStringU& str );
 CSfxStringU SfxMultiByteToUnicodeString( const CSfxStringA &srcString, UINT codePage );
 CSfxStringA SfxUnicodeStringToMultiByte( const CSfxStringU &srcString, UINT codePage );
 LPCWSTR LoadQuotedString( LPCWSTR lpwszSrc, CSfxStringU & result );
-BOOL SfxExecute( LPCWSTR lpwszCmdLine, DWORD dwFlags, LPCWSTR lpwszDirectory );
+BOOL SfxExecute( LPCWSTR lpwszCmdLine, DWORD dwFlags, LPCWSTR lpwszDirectory, DWORD * pdwExitCode = NULL );
 DWORD Child_ExecuteSfxWaitAll( LPCWSTR lpwszCmdLine );
 BOOL ExecuteConfigProgram( CSfxStringU& ustrConfigString, LPCWSTR lpwszCurrentFolder, bool fUseExecuteFile, CSfxStringU& ustrDirPrefix, LPCWSTR cmdline );
 BOOL ExecuteBatch( LPCWSTR lpwszKey, LPCWSTR lpwszCurrentFolder, LPCWSTR lpwszBatch, CSfxStringU& ustrDirPrefix, LPCWSTR cmdline );
@@ -242,6 +251,10 @@ void SfxLogInit();
 void SfxLogAppend( LPCWSTR lpwszLine );
 bool SfxLogReady();
 void SfxOverwriteFileBeforeDelete( LPCWSTR lpwszPathName );
+// Wait window shown while external programs run (WaitWindow=), no buttons
+void SfxWaitWindowShow( LPCWSTR lpwszText );
+void SfxWaitWindowHide();
+extern BOOL fSfxWaitWindowActive;
 #ifdef _SFX_USE_SINGLEINSTANCE
 	bool SfxTryAcquireSingleInstance( LPCWSTR lpwszKey );
 	void SfxStartInstanceWatcher( LPCWSTR lpwszKey );

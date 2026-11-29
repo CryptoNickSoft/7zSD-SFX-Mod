@@ -70,12 +70,19 @@
 		{
 			WCHAR buf[1024];
 			LPCWSTR lpwszFormat = GetLanguageString( ERR_SFX_EXCEPTION );
-			wsprintf( buf, lpwszFormat, rec->ExceptionCode, rec->ExceptionAddress );
-			for( DWORD i = 0; i < rec->NumberParameters; i++ )
+			int nBufLen = wsprintf( buf, lpwszFormat, rec->ExceptionCode, rec->ExceptionAddress );
+			if( nBufLen < 0 ) nBufLen = 0;
+			if( nBufLen > 1023 ) nBufLen = 1023;
+			for( DWORD i = 0; i < rec->NumberParameters && nBufLen < 1023; i++ )
 			{
-				WCHAR buf2[128];
-				wsprintf( buf2, L"\t0x%p\n", rec->ExceptionInformation[i] );
-				lstrcat( buf, buf2 );
+				// bounded append: ExceptionInformation may have up to 15 items
+				WCHAR buf2[160];
+				int nAdd = wsprintf( buf2, L"\t0x%p\n", rec->ExceptionInformation[i] );
+				if( nAdd < 0 ) nAdd = 0;
+				if( nAdd > 1023 - nBufLen ) nAdd = 1023 - nBufLen;
+				memcpy( buf + nBufLen, buf2, (size_t)nAdd * sizeof( WCHAR ) );
+				nBufLen += nAdd;
+				buf[nBufLen] = L'\0';
 			}
 			if( kSignatureConfigStart[0] != ';' )
 				::MessageBoxW( NULL, buf, GetLanguageString(STR_ERROR_TITLE), MB_OK | MB_SYSTEMMODAL );
@@ -94,8 +101,14 @@
 #endif // _SFX_USE_CUSTOM_EXCEPTIONS_I386
 
 #ifdef _SFX_USE_CUSTOM_EXCEPTIONS_VECTORED_WIN64
-	extern "C" WINBASEAPI __out PVOID WINAPI AddVectoredExceptionHandler(__in ULONG First,__in PVECTORED_EXCEPTION_HANDLER Handler);
-	extern "C" WINBASEAPI ULONG WINAPI RemoveVectoredExceptionHandler(__in PVOID Handle);
+	/* A vectored handler registered with First = 0 receives every first-chance
+	   exception in the process - including the C++ exceptions (0xE06D7363)
+	   that Windows DLLs raise inside KERNELBASE/ucrtbase and handle themselves.
+	   Exiting on those turned otherwise successful runs into ERRC_EXCEPTION (10)
+	   at random (seen with every x64 module, official builds included), so the
+	   safety net is an unhandled-exception filter: a genuine crash is still
+	   reported with ERRC_EXCEPTION, a handled first-chance exception just
+	   continues. */
 
 	/* Fix Win XP/2003 x64 msvcrt.dll '__CxxFrameHandler3' link error */
 	/* YumeYao msfn.org http://www.msfn.org/board/topic/101552-7z-sfx-modified-module-and-tools/page__view__findpost__p__938387 */
@@ -106,23 +119,31 @@
 		{ __CxxFrameHandler( rec, frame, context, dispatch ); }
 #endif // _SFX_STATIC_CRT
 
+	LONG WINAPI SfxUnhandledExceptionFilter( PEXCEPTION_POINTERS pException )
+	{
+		ReportException( pException->ExceptionRecord );
+		return EXCEPTION_EXECUTE_HANDLER;
+	}
+
 	class CCustomExceptions
 	{
 	public:
 		CCustomExceptions();
 		~CCustomExceptions();
-		static LONG NTAPI ExceptionHandler( PEXCEPTION_POINTERS pExection );
+	private:
+		LPTOP_LEVEL_EXCEPTION_FILTER	m_pfnPrevious;
 	};
 
 	static CCustomExceptions __cef;
 
-	CCustomExceptions::CCustomExceptions() { AddVectoredExceptionHandler( 0, ExceptionHandler ); }
-	CCustomExceptions::~CCustomExceptions() { RemoveVectoredExceptionHandler( ExceptionHandler ); }
-
-	LONG NTAPI CCustomExceptions::ExceptionHandler( PEXCEPTION_POINTERS pException )
+	CCustomExceptions::CCustomExceptions()
 	{
-		ReportException( pException->ExceptionRecord );
-		return NULL;
+		m_pfnPrevious = ::SetUnhandledExceptionFilter( SfxUnhandledExceptionFilter );
+	}
+
+	CCustomExceptions::~CCustomExceptions()
+	{
+		::SetUnhandledExceptionFilter( m_pfnPrevious );
 	}
 
 	LPITEMIDLIST safe_SHBrowseForFolder( LPBROWSEINFO lpbi )

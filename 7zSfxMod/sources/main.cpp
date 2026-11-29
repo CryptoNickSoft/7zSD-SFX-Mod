@@ -78,6 +78,9 @@ int		FinishMessage = -1;
 	int		BeginPromptTimeout = 0;
 #endif // _SFX_USE_BEGINPROMPTTIMEOUT
 CSfxStringU	extractPath;
+CSfxStringU	strExtractOnlyPrefix;
+bool			fExtractOnlyList = false;
+CSfxStringU	strExtractOnlyListFile;
 CSfxStringU strSfxFolder;
 CSfxStringU strSfxName;
 CSfxStringU	strErrorTitle;
@@ -99,6 +102,11 @@ CSfxStringU strLogFile;
 int nRetryAttempts = 0;
 unsigned long ulPayloadCRC = 0;
 int nCleanMode = 0;
+CSfxStringU strTempPrefix;
+int nCheckExitCode = 0;
+int nExecError = 0;
+unsigned char ucPayloadSHA256[32];
+int nPayloadSHA256Set = 0;
 CObjectVector<CTextConfigPair> gConfig;
 
 HMODULE	hKernel32;
@@ -188,6 +196,157 @@ void ReplaceVariablesEx( CSfxStringU& str )
 	ExpandEnvironmentStrings( str );
 	ReplaceWithExtractPath( str, extractPath );
 	ReplaceVariables( str );
+}
+
+/*--------------------------------------------------------------------------*/
+// ExtractOnly: a folder inside the archive is treated as the archive root.
+// The name comes from the config file or from the command line (-ExtractOnly=).
+/*--------------------------------------------------------------------------*/
+bool SfxPathUnderExtractOnly( LPCWSTR lpwszPath )
+{
+	if( strExtractOnlyPrefix.IsEmpty() != false )
+		return true;
+	if( lpwszPath == NULL )
+		return false;
+	int nPrefix = strExtractOnlyPrefix.Len();
+	if( lstrlen( lpwszPath ) < nPrefix )
+		return false;
+	return MyStrincmp( lpwszPath, (LPCWSTR)strExtractOnlyPrefix, nPrefix ) == 0;
+}
+
+static bool InitExtractOnlyPrefix()
+{
+	strExtractOnlyPrefix.Empty();
+	LPCWSTR lpwszValue = GetTextConfigValue( CFG_EXTRACTONLY );
+	if( lpwszValue == NULL )
+		return true;
+
+	WCHAR buf[512];
+	int n = 0;
+	LPCWSTR p = lpwszValue;
+	while( *p == L' ' || *p == L'\t' ) p++;
+	while( *p != L'\0' && n < 500 )
+	{
+		WCHAR c = *p++;
+		if( c == L'/' ) c = L'\\';
+		buf[n++] = c;
+	}
+	while( n > 0 && (buf[n-1] == L' ' || buf[n-1] == L'\t' || buf[n-1] == L'\\') ) n--;
+	buf[n] = L'\0';
+	if( n == 0 )
+		return true;
+
+	if( buf[0] == L'\\' || (n > 1 && buf[1] == L':') )
+	{
+		if( GUIMode != GUIMODE_HIDDEN )
+			MessageBoxW( NULL, L"ExtractOnly: the folder name must be relative: no drive letter, no leading backslash.",
+			L"7z SFX", MB_ICONERROR | MB_OK );
+		return false;
+	}
+	for( p = buf; *p != L'\0'; )
+	{
+		LPCWSTR q = p;
+		while( *q != L'\0' && *q != L'\\' ) q++;
+		int len = (int)(q - p);
+		if( len == 0 || (len == 1 && p[0] == L'.') || (len == 2 && p[0] == L'.' && p[1] == L'.') )
+		{
+			if( GUIMode != GUIMODE_HIDDEN )
+				MessageBoxW( NULL, L"ExtractOnly: the folder name contains an empty, '.' or '..' component.",
+				L"7z SFX", MB_ICONERROR | MB_OK );
+			return false;
+		}
+		if( *q == L'\0' ) break;
+		p = q + 1;
+	}
+
+	buf[n] = L'\\';
+	buf[n+1] = L'\0';
+	strExtractOnlyPrefix = buf;
+	return true;
+}
+
+/*--------------------------------------------------------------------------*/
+// ExtractOnlyList: print the folders of the container (dialog or file).
+// Returns 0 - not requested, 1 - done, -1 - error.
+/*--------------------------------------------------------------------------*/
+static int DoExtractOnlyList()
+{
+	LPCWSTR lpwszCfg = GetTextConfigValue( CFG_EXTRACTONLYLIST );
+	if( lpwszCfg != NULL && lpwszCfg[0] != L'\0' )
+	{
+		fExtractOnlyList = true;
+		strExtractOnlyListFile = lpwszCfg;
+	}
+	if( fExtractOnlyList == false )
+		return 0;
+
+	struct SFX_FOLDER_INFO { CSfxStringU name; bool hasConfig; };
+	SFX_FOLDER_INFO folders[64];
+	int nFolders = 0;
+
+	UInt32 num = gSfxArchive.GetItemsCount();
+	for( UInt32 i = 0; i < num; i++ )
+	{
+		NWindows::NCOM::CPropVariant prop;
+		if( gSfxArchive.GetProperty( i, kpidPath, &prop ) != S_OK || prop.vt != VT_BSTR )
+			continue;
+		CSfxStringU path = prop.bstrVal;
+		int pos = path.Find( L"\\" );
+		if( pos <= 0 || pos > 250 )
+			continue;
+		WCHAR name[260];
+		lstrcpynW( name, (LPCWSTR)path, pos + 1 );
+		bool hasConfig = (path.Find( L".sfx.config" ) >= 0);
+		int j;
+		for( j = 0; j < nFolders; j++ )
+			if( lstrcmpiW( (LPCWSTR)folders[j].name, name ) == 0 )
+				break;
+		if( j < nFolders )
+		{
+			if( hasConfig != false )
+				folders[j].hasConfig = true;
+		}
+		else if( nFolders < 64 )
+		{
+			folders[nFolders].name = name;
+			folders[nFolders].hasConfig = hasConfig;
+			nFolders++;
+		}
+	}
+
+	CSfxStringU text;
+	if( nFolders == 0 )
+		text = L"No folders found in the archive.";
+	for( int i = 0; i < nFolders; i++ )
+	{
+		text += folders[i].name;
+		if( folders[i].hasConfig != false )
+			text += L"  [config]";
+		text += L"\r\n";
+	}
+	SfxLogAppend( L"[extractonlylist]" );
+	SfxLogAppend( text );
+
+	if( strExtractOnlyListFile.IsEmpty() == false )
+	{
+		CSfxStringA utf8 = SfxUnicodeStringToMultiByte( text, CP_UTF8 );
+		HANDLE hFile = ::CreateFileW( (LPCWSTR)strExtractOnlyListFile, GENERIC_WRITE, 0, NULL,
+			CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL );
+		if( hFile == INVALID_HANDLE_VALUE )
+		{
+			if( GUIMode != GUIMODE_HIDDEN )
+				MessageBoxW( NULL, L"ExtractOnlyList: cannot write the list file.", L"7z SFX", MB_ICONERROR | MB_OK );
+			return -1;
+		}
+		DWORD written = 0;
+		::WriteFile( hFile, (LPCSTR)utf8, (DWORD)utf8.Len(), &written, NULL );
+		::CloseHandle( hFile );
+	}
+	else
+	{
+		MessageBoxW( NULL, text, L"7z SFX: archive folders", MB_OK | MB_ICONINFORMATION );
+	}
+	return 1;
 }
 
 void SetEnvironment()
@@ -459,6 +618,58 @@ void SetConfigVariables()
 		nCleanMode = StringToLong( lpwszValue );
 	if( nCleanMode < 0 ) nCleanMode = 0;
 
+	// TempPrefix= : optional prefix for names created in %TEMP%
+	strTempPrefix.Empty();
+	if( (lpwszValue = GetTextConfigValue( CFG_TEMPPREFIX )) != NULL )
+	{
+		for( LPCWSTR p = lpwszValue; *p != L'\0' && strTempPrefix.Len() < 32; p++ )
+		{
+			WCHAR c = *p;
+			if( c < L' ' || c == L'\\' || c == L'/' || c == L':' || c == L'*' ||
+					c == L'?' || c == L'"' || c == L'<' || c == L'>' || c == L'|' )
+				c = L'_';
+			strTempPrefix += c;
+		}
+		while( strTempPrefix.Len() > 0 )
+		{
+			WCHAR c = strTempPrefix[strTempPrefix.Len()-1];
+			if( c != L'.' && c != L' ' )
+				break;
+			strTempPrefix.ReleaseBuffer( strTempPrefix.Len()-1 );
+		}
+	}
+
+	// CheckExitCode= : nonzero exit code of RunProgram is treated as an error
+	nCheckExitCode = 0;
+	nExecError = 0;
+	if( (lpwszValue = GetTextConfigValue( CFG_CHECKEXITCODE )) != NULL )
+	{
+		if( lpwszValue[0] == L'1' || lpwszValue[0] == L'y' || lpwszValue[0] == L'Y' )
+			nCheckExitCode = 1;
+	}
+
+	// PayloadSHA256= : expected SHA-256 of the same 7z block as PayloadCRC
+	nPayloadSHA256Set = 0;
+	if( (lpwszValue = GetTextConfigValue( CFG_PAYLOADSHA256 )) != NULL )
+	{
+		int nHex = 0;
+		for( LPCWSTR p = lpwszValue; *p != L'\0' && nHex < 64; p++ )
+		{
+			int d = (*p >= L'0' && *p <= L'9') ? (*p - L'0')
+				: (*p >= L'a' && *p <= L'f') ? (*p - L'a' + 10)
+				: (*p >= L'A' && *p <= L'F') ? (*p - L'A' + 10) : -1;
+			if( d < 0 )
+				break;
+			if( (nHex & 1) == 0 )
+				ucPayloadSHA256[nHex >> 1] = (unsigned char)(d << 4);
+			else
+				ucPayloadSHA256[nHex >> 1] |= (unsigned char)d;
+			nHex++;
+		}
+		if( nHex == 64 )
+			nPayloadSHA256Set = 1;
+	}
+
 	// Main title
 	if( (lpwszValue = GetTextConfigValue( CFG_TITLE )) != NULL )
 	{
@@ -584,7 +795,7 @@ static UInt32 ReadFullStream( IInStream * stream, Byte * buf, UInt32 size )
 // the whole multivolume set, so all volumes are covered.
 static bool CheckPayloadCRC()
 {
-	if( ulPayloadCRC == 0 )
+	if( ulPayloadCRC == 0 && nPayloadSHA256Set == 0 )
 		return true; // disabled
 
 	IInStream * stream = gSfxArchive.GetStream();
@@ -638,19 +849,43 @@ static bool CheckPayloadCRC()
 	}
 
 	UInt32 crc = CRC_INIT_VAL;
+	CSha256 sha;
+	Byte digest[32];
+	if( nPayloadSHA256Set != 0 )
+		Sha256_Init( &sha );
 	for( ;; )
 	{
 		UInt32 read = ReadFullStream( stream, buf, kBufSize );
 		if( read == 0 )
 			break;
-		crc = CrcUpdate( crc, buf, read );
+		if( ulPayloadCRC != 0 )
+			crc = CrcUpdate( crc, buf, read );
+		if( nPayloadSHA256Set != 0 )
+			Sha256_Update( &sha, buf, read );
 	}
-	crc = CRC_GET_DIGEST( crc );
-	WCHAR wszCrc[48];
-	wsprintfW( wszCrc, L"[crc] ok computed=0x%08X", (unsigned)crc );
-	::SfxLogAppend( wszCrc );
+	bool fOk = true;
+	if( ulPayloadCRC != 0 )
+	{
+		crc = CRC_GET_DIGEST( crc );
+		WCHAR wszCrc[48];
+		wsprintfW( wszCrc, L"[crc] ok computed=0x%08X", (unsigned)crc );
+		::SfxLogAppend( wszCrc );
+		if( crc != ulPayloadCRC )
+			fOk = false;
+	}
+	if( nPayloadSHA256Set != 0 )
+	{
+		Sha256_Final( &sha, digest );
+		if( memcmp( digest, ucPayloadSHA256, 32 ) != 0 )
+		{
+			::SfxLogAppend( L"[crc] sha256 MISMATCH" );
+			fOk = false;
+		}
+		else
+			::SfxLogAppend( L"[crc] sha256 ok" );
+	}
 	delete[] buf;
-	return ( crc == ulPayloadCRC );
+	return fOk;
 }
 void ShowSfxVersion()
 {
@@ -710,18 +945,43 @@ static bool IsVolumeNameSuffix( LPCWSTR lpwszToken )
     return ((nDigits == 3 || nDigits == 4) && nPos > 0 && lpwszToken[nPos] == L'.');
 }
 
+// A real 7z archive (and the first volume of a multivolume set) starts with the
+// 7z signature, so the file content identifies the payload whatever the name is.
+static bool SfxFileHas7zSignature( LPCWSTR lpwszToken )
+{
+    if( lpwszToken == NULL || lpwszToken[0] == L'\0' )
+        return false;
+    HANDLE hFile = ::CreateFileW( lpwszToken, GENERIC_READ,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                  NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL );
+    if( hFile == INVALID_HANDLE_VALUE )
+        return false;
+    unsigned char data[6] = { 0 };
+    DWORD dwRead = 0;
+    BOOL fOk = ::ReadFile( hFile, data, sizeof(data), &dwRead, NULL );
+    ::CloseHandle( hFile );
+    if( fOk == FALSE || dwRead != sizeof(data) )
+        return false;
+    static const unsigned char kSignature[6] = { 0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C };
+    return ::memcmp( data, kSignature, sizeof(kSignature) ) == 0;
+}
+
 static bool IsCmdLineArchiveName( LPCWSTR lpwszToken )
 {
     if( lpwszToken == NULL || lpwszToken[0] == L'\0' )
         return false;
     if( lpwszToken[0] == L'-' || lpwszToken[0] == L'/' )
         return false;
+    // content first: any name and extension is accepted for a real 7z archive
+    if( SfxFileHas7zSignature( lpwszToken ) != false )
+        return true;
+    // name-based fallback: keep the legacy behaviour for ".7z" names (so a typo
+    // still produces the open error dialog) and for ".001"/".0001" volume sets
     for( LPCWSTR p = lpwszToken; *p != L'\0'; p++ )
     {
         if( *p == L'.' && (p[1]|0x20) == L'7' && (p[2]|0x20) == L'z' )
             return true;
     }
-    // multivolume sets: "payload.001", "setup.001" (no ".7z" in the name)
     return IsVolumeNameSuffix( lpwszToken );
 }
 #ifdef _SFX_USE_CUSTOM_EXCEPTIONS
@@ -1018,6 +1278,20 @@ int APIENTRY WinMain( HINSTANCE hInstance,
 		return ERRC_NONE;
 	}
 	
+	// Language strings as variables (%SfxStringNN%). 1.7.0 parity: the loop was
+	// lost during the port, so resource-based dialogs kept raw placeholders
+	// instead of localized button captions.
+	{
+		LANGSTRING * pLangString = SfxLangStrings;
+		while( pLangString->id != 0 )
+		{
+			WCHAR wszVarName[sizeof(SFX_STRING_FORMAT)/sizeof(WCHAR)+32];
+			wsprintf( wszVarName, SFX_STRING_FORMAT, pLangString->id );
+			SfxAddEnvironmentVar( wszVarName, GetLanguageString(pLangString->id) );
+			pLangString++;
+		}
+	}
+
 	// parse command line
 	gSfxArchive.SetCommandLine(str);
 	if( (str=ParseCommandLineParameters()) == NULL )
@@ -1060,6 +1334,12 @@ SfxLogInit();
             strPath += (LPCWSTR)archivePath;
             archivePath = strPath;
         }
+        // diagnostics: any file name is accepted, so record what the loader picked
+        SfxLogAppend( fArchiveFromCmdLine ? L"[loader] archive from command line:" : L"[loader] archive from config:" );
+        SfxLogAppend( (LPCWSTR)archivePath );
+        if( SfxFileHas7zSignature( (LPCWSTR)archivePath ) == false )
+            SfxLogAppend( L"[loader] warning: file has no 7z signature" );
+
         if( gSfxArchive.Reopen( archivePath ) == false )
         {
             SfxErrorDialog( TRUE, ERR_OPEN_ARCHIVE, (LPCWSTR)archivePath );
@@ -1078,6 +1358,11 @@ SfxLogInit();
             SfxErrorDialog( FALSE, ERR_OPEN_ARCHIVE, lpwszErrorName );
         return ERRC_OPEN_ARCHIVE;
     }
+	{
+		int nExtractOnlyListResult = DoExtractOnlyList();
+		if( nExtractOnlyListResult != 0 )
+			return (nExtractOnlyListResult > 0) ? ERRC_NONE : ERRC_CONFIG_DATA;
+	}
     // Reinit config due possible changes in compressed version
     if( fExternalArchive == false )
     {
@@ -1086,6 +1371,13 @@ SfxLogInit();
         SetConfigVariables();
     }
 	// compressed config
+	if( InitExtractOnlyPrefix() == false )
+		return ERRC_CONFIG_DATA;
+	if( strExtractOnlyPrefix.IsEmpty() == false )
+	{
+		SfxLogAppend( L"[extractonly] prefix:" );
+		SfxLogAppend( (LPCWSTR)strExtractOnlyPrefix );
+	}
 	gSfxArchive.LoadAndParseCompressedConfig();
 	ParseCommandLineParameters();
 	SetConfigVariables();
@@ -1370,6 +1662,20 @@ Loc_BeginPrompt:
 	//
 	SetEnvironment();
 
+	// WaitWindow= : small message while external programs run
+	bool fWaitWindow = false;
+	if( (lpwszValue = GetTextConfigValue( CFG_WAITWINDOW )) != NULL && lpwszValue[0] != L'\0' &&
+			(gSfxArchive.GetNoRun() == false || fUseInstallPath == false) )
+	{
+		CSfxStringU strWaitText = lpwszValue;
+		ReplaceVariablesEx( strWaitText );
+		if( strWaitText.IsEmpty() == false )
+		{
+			SfxWaitWindowShow( (LPCWSTR)strWaitText );
+			fWaitWindow = true;
+		}
+	}
+
 	if( gSfxArchive.GetNoRun() == false || fUseInstallPath == false )
 	{
 		// execute program
@@ -1401,6 +1707,15 @@ Loc_BeginPrompt:
 			SfxLogAppend( L"[run] executing batch" );
 			ExecuteBatch( executeName, extractPath, gSfxArchive.GetBatchInstall(), ustrDirPrefix, str );
 		}
+
+		// CheckExitCode= : a failed program makes the whole installation fail
+		if( nExecError != 0 && nCheckExitCode != 0 )
+		{
+			if( fWaitWindow != false )
+				SfxWaitWindowHide();
+			SfxCleanup();
+			return ERRC_EXECUTE;
+		}
 	
 #ifdef _SFX_USE_TEST
 		if( nTestModeType == 0 )
@@ -1414,11 +1729,22 @@ Loc_BeginPrompt:
 		::SetCurrentDirectory( strSfxFolder );
 		ProcessPostExecuteSub( PostExecute_Delete, CFG_DELETE, gSfxArchive.GetBatchInstall(), DeleteDefault );
 
+		// RunAfter= : post-setup command, runs last while the extract folder exists
+		if( (lpwszValue = GetTextConfigValue( CFG_RUNAFTER )) != NULL && lpwszValue[0] != L'\0' &&
+				gSfxArchive.GetNoRun() == false )
+		{
+			CSfxStringU strAfter = lpwszValue;
+			CSfxStringU ustrNoDirPrefix;
+			ExecuteConfigProgram( strAfter, extractPath, false, ustrNoDirPrefix, L"" );
+		}
+
 		SfxCleanup();
 #ifdef _SFX_USE_TEST
 		}
 #endif // _SFX_USE_TEST
 	}
+	if( fWaitWindow != false )
+		SfxWaitWindowHide();
 	if( FinishMessage == -1 && gSfxArchive.GetAssumeYes() == false )
 	{
 			FinishMessage = 1;

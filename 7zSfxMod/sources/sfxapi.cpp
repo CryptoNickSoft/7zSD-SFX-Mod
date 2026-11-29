@@ -19,6 +19,8 @@ static bool IsSfxApiCommon( UInt32 index, const char * mask )
 	if( gSfxArchive.GetProperty(index, kpidPath, &prop) == S_OK && prop.vt == VT_BSTR )
 	{
 		CSfxStringU name = prop.bstrVal;
+		if( SfxPathUnderExtractOnly( name ) == false )
+			return false;
 		CSfxStringU ustrMask = mask;
 #ifdef _DEBUG
 		if( name.Compare(L"Aida64AE.sfx.config") == 0 )

@@ -117,6 +117,8 @@ STDMETHODIMP CSfxExtractEngine::GetStream( UInt32 index, ISequentialOutStream **
 	}
 
 	fullPath = propVariantName.bstrVal;
+	if( strExtractOnlyPrefix.IsEmpty() == false && SfxPathUnderExtractOnly( fullPath ) != false )
+		fullPath = (LPCWSTR)fullPath + strExtractOnlyPrefix.Len();
 	m_diskFilePath = m_directoryPath + fullPath;
 	SfxMakeLongPath( m_diskFilePath, strSfxFolder );
 
@@ -391,6 +393,15 @@ HRESULT ExtractArchive( const CSfxStringU &folderName )
 			continue;
 
 		CSfxStringU pathName = prop.bstrVal;
+		CSfxStringU relPath;
+		if( strExtractOnlyPrefix.IsEmpty() == false )
+		{
+			if( SfxPathUnderExtractOnly( pathName ) == false )
+				continue;
+			relPath = (LPCWSTR)pathName + strExtractOnlyPrefix.Len();
+		}
+		else
+			relPath = pathName;
 		LPCWSTR lpwszValue;
 		BOOL mask_founded = FALSE;
 
@@ -398,7 +409,7 @@ HRESULT ExtractArchive( const CSfxStringU &folderName )
 		while( mask_founded == FALSE && (lpwszValue = GetTextConfigValue( lpwsz1stMask, &from )) != NULL )
 		{
 			from++;
-			if( DoesWildcardMatchName(CSfxStringU(lpwszValue),pathName) != false )
+			if( DoesWildcardMatchName(CSfxStringU(lpwszValue),relPath) != false )
 			{
 				if( IsExtractCadidate(i,lpwsz1stMask) != FALSE )
 					indices[j++] = i;
@@ -410,7 +421,7 @@ HRESULT ExtractArchive( const CSfxStringU &folderName )
 		while( mask_founded == FALSE && (lpwszValue = GetTextConfigValue( lpwsz2ndMask, &from )) != NULL )
 		{
 			from++;
-			if( DoesWildcardMatchName(CSfxStringU(lpwszValue),pathName) != false )
+			if( DoesWildcardMatchName(CSfxStringU(lpwszValue),relPath) != false )
 			{
 				if( IsExtractCadidate(i,lpwsz2ndMask) != FALSE )
 					indices[j++] = i;
@@ -421,6 +432,14 @@ HRESULT ExtractArchive( const CSfxStringU &folderName )
 				MyStringCompareNoCase(lpwsz2ndMask,CFG_EXTRACTMASK_EXCLUDE) == 0 &&
 					IsExtractCadidate(i,CFG_EXTRACTMASK_INCLUDE) != FALSE )
 			indices[j++] = i;
+	}
+	if( strExtractOnlyPrefix.IsEmpty() == false && j == 0 )
+	{
+		delete indices;
+		delete extractEngine;
+		if( GUIMode != GUIMODE_HIDDEN )
+			MessageBoxW( NULL, L"ExtractOnly: nothing found in the selected archive folder.", L"7z SFX", MB_ICONERROR | MB_OK );
+		return E_FAIL;
 	}
 	extractEngine->SetIndices( indices, j );
 	if( j > 0 )

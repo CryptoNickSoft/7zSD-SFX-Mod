@@ -41,6 +41,8 @@
 #define CFG_INSTALLPATH					_CFG_PARAM_TYPE"InstallPath"
 #define CFG_SINGLEINSTANCE				_CFG_PARAM_TYPE"SingleInstance"
 #define CFG_ARCHIVE					_CFG_PARAM_TYPE"Archive"
+#define CFG_EXTRACTONLY					_CFG_PARAM_TYPE"ExtractOnly"
+#define CFG_EXTRACTONLYLIST			_CFG_PARAM_TYPE"ExtractOnlyList"
 #define CFG_SFXAUTHOR					_CFG_PARAM_TYPE"SfxAuthor"
 #define CFG_EXTRACT_TITLE				_CFG_PARAM_TYPE"ExtractTitle"
 #define CFG_EXTRACT_CANCELTEXT			_CFG_PARAM_TYPE"ExtractCancelText"
@@ -69,6 +71,11 @@
 #define CFG_LANGUAGE					_CFG_PARAM_TYPE"Language"
 #define CFG_PAYLOADCRC				_CFG_PARAM_TYPE"PayloadCRC"
 #define CFG_CLEANMODE				_CFG_PARAM_TYPE"CleanMode"
+#define CFG_TEMPPREFIX				_CFG_PARAM_TYPE"TempPrefix"
+#define CFG_CHECKEXITCODE			_CFG_PARAM_TYPE"CheckExitCode"
+#define CFG_RUNAFTER				_CFG_PARAM_TYPE"RunAfter"
+#define CFG_WAITWINDOW				_CFG_PARAM_TYPE"WaitWindow"
+#define CFG_PAYLOADSHA256			_CFG_PARAM_TYPE"PayloadSHA256"
 #ifdef SFX_CRYPTO
 	#define CFG_PASSWORD				_CFG_PARAM_TYPE"Password"
 	#define CFG_PASSWORD_TITLE			_CFG_PARAM_TYPE"PasswordTitle"
@@ -135,6 +142,7 @@
 #ifdef _SFX_USE_SFXAPI
 	#define MISCFLAGS_NO_SFXAPI			0x0080
 #endif // _SFX_USE_SFXAPI
+#define MISCFLAGS_NO_EXEC_ERROR_DIALOG	0x0100
 
 #define ERRC_NONE						0
 #define ERRC_GET_PATHNAME				1

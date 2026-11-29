@@ -17,7 +17,7 @@ void GetConfigDirectory( CSfxStringU & result )
 	{
 		result = lpwszValue;
 		ReplaceVariablesEx( result );
-		if( result[result.Len()-1] != L'\\' && result[result.Len()-1] != L'/' )
+		if( result.Len() > 0 && result[result.Len()-1] != L'\\' && result[result.Len()-1] != L'/' )
 			result += L'\\';
 	}
 }
@@ -155,7 +155,7 @@ DWORD Child_ExecuteSfxWaitAll( LPCWSTR lpwszCmdLine )
 #endif
 #endif // _SFX_USE_PREFIX_PLATFORM
 
-BOOL SfxExecute( LPCWSTR lpwszCmdLine, DWORD dwFlags, LPCWSTR lpwszDirectory )
+BOOL SfxExecute( LPCWSTR lpwszCmdLine, DWORD dwFlags, LPCWSTR lpwszDirectory, DWORD * pdwExitCode )
 {
 	CSfxStringU filePath;
 	CSfxStringU fileParams;
@@ -193,7 +193,35 @@ BOOL SfxExecute( LPCWSTR lpwszCmdLine, DWORD dwFlags, LPCWSTR lpwszDirectory )
 	if( ::ShellExecuteEx( &execInfo ) != FALSE )
 	{
 		if( (dwFlags&SFXEXEC_NOWAIT) == 0 )
-			::WaitForSingleObject( execInfo.hProcess, INFINITE );
+		{
+			if( fSfxWaitWindowActive != FALSE )
+			{
+				// WaitWindow= is on screen: keep it painted and responsive
+				for( ;; )
+				{
+					DWORD dwWait = ::MsgWaitForMultipleObjects( 1, &execInfo.hProcess, FALSE, 100, QS_ALLINPUT );
+					if( dwWait == WAIT_OBJECT_0 )
+						break;
+					if( dwWait != WAIT_TIMEOUT && dwWait != WAIT_OBJECT_0 + 1 )
+						break;
+					MSG msg;
+					while( ::PeekMessage( &msg, NULL, 0, 0, PM_REMOVE ) != FALSE )
+					{
+						::TranslateMessage( &msg );
+						::DispatchMessage( &msg );
+					}
+				}
+			}
+			else
+				::WaitForSingleObject( execInfo.hProcess, INFINITE );
+		}
+		if( pdwExitCode != NULL )
+		{
+			DWORD dwCode = 0;
+			if( ::GetExitCodeProcess( execInfo.hProcess, &dwCode ) == FALSE )
+				dwCode = ::GetLastError();
+			*pdwExitCode = dwCode;
+		}
 		::CloseHandle( execInfo.hProcess );
 		return TRUE;
 	}
@@ -336,8 +364,14 @@ BOOL ExecuteConfigProgram( CSfxStringU& ustrConfigString, LPCWSTR lpwszCurrentFo
 				{
 #endif // _SFX_USE_PREFIX_WAITALL
 					CSfxStringU strExecuteString = L"\""+filePath + L"\" " + fileParams;
-					if( SfxExecute( strExecuteString, dwExecFlags, lpwszCurrentFolder ) != FALSE )
-						break;
+					DWORD dwExitCode = 0;
+					if( SfxExecute( strExecuteString, dwExecFlags, lpwszCurrentFolder, &dwExitCode ) != FALSE )
+					{
+						// CheckExitCode= : nonzero exit code means the setup failed
+						if( nCheckExitCode == 0 || dwExitCode == 0 )
+							break;
+						::SetLastError( dwExitCode );
+					}
 #ifdef _SFX_USE_PREFIX_WAITALL
 				}
 				else
@@ -349,7 +383,18 @@ BOOL ExecuteConfigProgram( CSfxStringU& ustrConfigString, LPCWSTR lpwszCurrentFo
 				}
 #endif // _SFX_USE_PREFIX_WAITALL
 				if( (MiscFlags&MISCFLAGS_NO_CANCELLED) == FALSE || ::GetLastError() != ERROR_CANCELLED )
-					SfxErrorDialog( TRUE, ERR_EXECUTE, (LPCWSTR)ustrRunProgram );
+				{
+					// MiscFlags 0x100: stay silent, write the failure to the log
+					if( (MiscFlags&MISCFLAGS_NO_EXEC_ERROR_DIALOG) != 0 )
+					{
+						WCHAR wszFail[64];
+						wsprintfW( wszFail, L"[run] FAILED code=%u", (unsigned)::GetLastError() );
+						::SfxLogAppend( wszFail );
+					}
+					else
+						SfxErrorDialog( TRUE, ERR_EXECUTE, (LPCWSTR)ustrRunProgram );
+				}
+				nExecError = 1;
 				SfxCleanup();
 				return ERRC_EXECUTE;
 			}

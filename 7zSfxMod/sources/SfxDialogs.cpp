@@ -23,6 +23,7 @@
 /* Description: New file stamp.                                              */
 /*---------------------------------------------------------------------------*/
 #include "stdafx.h"
+#include <shlwapi.h>
 #include "7ZSfxModInt.h"
 #include "LangStrs.h"
 #include "ExtractEngine.h"
@@ -1425,7 +1426,9 @@ void SfxErrorDialog( BOOL fUseLastError, UINT idFormat, ... )
 
 	LPCWSTR lpwszFormat = GetLanguageString( idFormat );
 	va_start( va, idFormat );
-	wvsprintf( buf, lpwszFormat, va );
+	// bounded formatting (shlwapi): a long path must not overrun buf
+	wvnsprintfW( buf, _countof( buf ), lpwszFormat, va );
+	buf[_countof( buf ) - 1] = L'\0';
 
 	if( fUseLastError != FALSE )
 	{
