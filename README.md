@@ -1,3 +1,7 @@
+> **Проект переехал.** Актуальная версия — 1.9.0.4100 (порт на 7-Zip 26.06):
+> [CryptoNickSoft/7zSD-SFX-Next](https://github.com/CryptoNickSoft/7zSD-SFX-Next).
+> Этот репозиторий остаётся как история версии 1.8.0.4001.
+
 # 7zSFX - modified module (1.8.0.4001)
 
 Модифицированный 7-Zip SFX-модуль (`7zSfxMod`), собранный на базе
